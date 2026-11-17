@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
 import time
 from typing import Any, Dict
@@ -25,6 +26,12 @@ class ControlBody(BaseModel):
     unload_delay: float | None = Field(None, ge=0, le=60)
     ack_delay: float | None = Field(None, ge=0, le=60)
     load_fail: bool | None = None
+    # 一致性核查演练：让本节点推理返回与另一台不同的结果
+    diverge: bool | None = None
+
+
+class InferBody(BaseModel):
+    input: str = Field("", max_length=4000)
 
 
 def create_app(
@@ -45,6 +52,7 @@ def create_app(
         "unload_delay": default_unload_delay,
         "ack_delay": 0.0,
         "load_fail": False,
+        "diverge": False,
     }
     tasks: set[asyncio.Task] = set()
 
@@ -167,6 +175,50 @@ def create_app(
             )
         return {"replica": rid, "epoch": epoch, **rec}
 
+    @app.post("/models/{model_name}/infer")
+    async def infer(model_name: str, request: Request):
+        """一致性核查用的模拟推理：结果对同一输入确定性，且带节点标识。
+
+        - 正常：两台节点对同一输入给出相同 output，仅 node_id/node_name 不同；
+        - control.diverge=True：本节点输出带分歧后缀，便于演练结果不一致；
+        - mode=slow 的延迟、ack_delay、fail/unreachable 均由故障中间件统一生效。
+        """
+        params = request.query_params
+        rid = params.get("replica")
+        epoch = int(params.get("epoch", "1"))
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        text = str(body.get("input", "")) if isinstance(body, dict) else ""
+
+        # 仅核对节点上该 epoch 的副本是否仍然存在（已撤销/旧 epoch 应明确拒绝）
+        rec = replicas.get(rid) if rid else None
+        if not rid or not rec or rec["epoch"] != epoch or rec["status"] != "loaded":
+            return JSONResponse(
+                {"detail": f"副本 {rid} 在本节点当前不可用（未加载/已撤销/旧轮次）",
+                 "replica": rid, "epoch": epoch},
+                status_code=409,
+            )
+
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+        if control["diverge"]:
+            output = f"[diverged:{node_id}] {model_name} 对「{text[:40]}」的分歧结果 #{digest}"
+        else:
+            output = f"{model_name} 对「{text[:40]}」的模拟推理结果 #{digest}"
+        await asyncio.sleep(control["ack_delay"])
+        return {
+            "node_id": node_id,
+            "node_name": name,
+            "replica": rid,
+            "epoch": epoch,
+            "model": model_name,
+            "input_echo": text[:100],
+            "output": output,
+            "diverged": bool(control["diverge"]),
+            "ts": time.time(),
+        }
+
     @app.get("/state")
     async def full_state():
         return {"node_id": node_id, "control": control, "replicas": replicas}
@@ -186,6 +238,7 @@ def create_app(
             unload_delay=default_unload_delay,
             ack_delay=0.0,
             load_fail=False,
+            diverge=False,
         )
         return {"node_id": node_id, "reset": True}
 

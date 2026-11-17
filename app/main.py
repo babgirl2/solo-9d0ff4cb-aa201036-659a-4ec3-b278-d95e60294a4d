@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import config, node_client, service
+from . import config, node_client, service, verification
 
 
 class DeployBody(BaseModel):
@@ -27,6 +27,11 @@ class ControlBody(BaseModel):
     unload_delay: float | None = Field(default=None, ge=0, le=60)
     ack_delay: float | None = Field(default=None, ge=0, le=60)
     load_fail: bool | None = None
+    diverge: bool | None = None
+
+
+class VerifyBody(BaseModel):
+    input_text: str = Field(min_length=1, max_length=4000)
 
 
 async def _poll_loop() -> None:
@@ -34,6 +39,7 @@ async def _poll_loop() -> None:
         try:
             await service.poll_loading()
             await service.poll_releasing()
+            await verification.poll_checks()
         except Exception as exc:  # 后台循环不能因单次异常退出
             print(f"[poll] {exc.__class__.__name__}: {exc}")
         await asyncio.sleep(config.POLL_INTERVAL)
@@ -102,6 +108,22 @@ async def retry_deployment(dep_id: str):
 @app.post("/api/deployments/{dep_id}/reconcile")
 async def reconcile(dep_id: str):
     return await service.reconcile(dep_id)
+
+
+@app.post("/api/deployments/{dep_id}/verify", status_code=201)
+async def start_verify(dep_id: str, body: VerifyBody):
+    """发起双副本一致性核查（仅可用的双副本部署）。"""
+    return verification.start_check(dep_id, body.input_text)
+
+
+@app.get("/api/verifications")
+async def list_verifications(limit: int = 20):
+    return verification.list_checks(limit)
+
+
+@app.get("/api/verifications/{check_id}")
+async def get_verification(check_id: str):
+    return verification.get_check(check_id)
 
 
 @app.get("/api/events")

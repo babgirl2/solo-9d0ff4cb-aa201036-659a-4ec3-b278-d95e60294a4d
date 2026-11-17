@@ -124,3 +124,34 @@ async def query_replica(base_url: str, replica_id: str, epoch: int) -> CallResul
     except (httpx.HTTPError, OSError) as exc:
         return CallResult(False, connect_error=True,
                           error=f"连接失败（节点失联，继续待核）: {exc.__class__.__name__}")
+
+
+async def infer(base_url: str, model_name: str, replica_id: str, epoch: int,
+                input_text: str) -> CallResult:
+    """向单个副本发起模拟推理。
+
+    传输层失败（超时/连接异常）-> 节点失联，核查无法判定；
+    显式 HTTP 错误（4xx/5xx，含副本已撤销返回的 409）-> 记录错误原因。
+    """
+    try:
+        c = await client()
+        r = await c.post(
+            f"{base_url}/models/{model_name}/infer",
+            params={"replica": replica_id, "epoch": epoch},
+            json={"input": input_text},
+        )
+        if r.status_code == 200:
+            return CallResult(True, 200, r.json())
+        detail = ""
+        try:
+            detail = r.json().get("detail", "")
+        except Exception:
+            detail = r.text[:200]
+        return CallResult(False, r.status_code,
+                          error=f"推理失败(HTTP {r.status_code}): {detail}")
+    except httpx.TimeoutException:
+        return CallResult(False, timed_out=True,
+                          error="推理调用超时（节点失联，无法判定）")
+    except (httpx.HTTPError, OSError) as exc:
+        return CallResult(False, connect_error=True,
+                          error=f"推理连接失败（节点失联，无法判定）: {exc.__class__.__name__}")

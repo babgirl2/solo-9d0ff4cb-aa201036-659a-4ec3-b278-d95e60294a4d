@@ -3,91 +3,16 @@
 运行：
   PYTHONPATH=/tmp/pylibs PLATFORM_DB=/tmp/platform-test/test.db \
   python3 -m pytest tests/ -v
+
+公共夹具与辅助函数见 tests/conftest.py。
 """
 from __future__ import annotations
 
 import asyncio
-import os
-import sys
-import uuid
 
-import httpx
 import pytest
 
-# 必须在导入 app 之前配置环境
-TEST_DIR = f"/tmp/platform-test-{uuid.uuid4().hex[:8]}"
-os.environ["PLATFORM_DB"] = os.path.join(TEST_DIR, "test.db")
-os.environ["PLATFORM_NODES"] = (
-    "node-a|模拟节点A|http://testnode-a:9001|8192,"
-    "node-b|模拟节点B|http://testnode-b:9002|8192"
-)
-os.environ["NODE_CALL_TIMEOUT"] = "1.0"
-os.environ["LOAD_TIMEOUT"] = "4"
-os.environ["POLL_INTERVAL"] = "0.2"
-os.environ["HEALTH_INTERVAL"] = "3600"  # 测试中手动驱动健康监测
-
-from app.main import app as platform_app          # noqa: E402
-from app import config, service                    # noqa: E402
-from node import simulator                         # noqa: E402
-
-
-class RoutingTransport(httpx.AsyncBaseTransport):
-    """按 host 把请求路由到对应 ASGI 应用，无需真实端口。"""
-
-    def __init__(self, sim_a, sim_b):
-        self._a = httpx.ASGITransport(app=sim_a)
-        self._b = httpx.ASGITransport(app=sim_b)
-        self._p = httpx.ASGITransport(app=platform_app)
-
-    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        host = request.url.host
-        if host == "testnode-a":
-            return await self._a.handle_async_request(request)
-        if host == "testnode-b":
-            return await self._b.handle_async_request(request)
-        return await self._p.handle_async_request(request)
-
-
-@pytest.fixture
-async def client():
-    # 每台模拟器独立实例、独立内存态；每用例全新 SQLite 库
-    os.makedirs(TEST_DIR, exist_ok=True)
-    if os.path.exists(os.environ["PLATFORM_DB"]):
-        os.remove(os.environ["PLATFORM_DB"])
-    from app import db as db_mod
-    db_mod._conn = None
-    # ASGI 测试传输下用 0 表示直接抛连接异常；真实 uvicorn 下用长挂起复现超时
-    sim_a = simulator.create_app("node-a", "模拟节点A", 8192, 0.3, 0.15,
-                                 unreachable_sleep=0)
-    sim_b = simulator.create_app("node-b", "模拟节点B", 8192, 0.3, 0.15,
-                                 unreachable_sleep=0)
-    transport = RoutingTransport(sim_a, sim_b)
-    async with httpx.AsyncClient(base_url="http://platform", transport=transport,
-                                 timeout=10) as c:
-        # 手动初始化（不走 lifespan），并替换服务里的全局 httpx client
-        service.init_db()
-        await service.node_client.close()
-        service.node_client._client = httpx.AsyncClient(
-            base_url="http://platform", transport=transport, timeout=1.0
-        )
-        # 启动与生产相同的后台轮询（含健康监测，驱动失联检测与恢复自动对账）
-        async def poll_loop():
-            while True:
-                await service.poll_loading()
-                await service.poll_releasing()
-                await asyncio.sleep(0.2)
-
-        async def health_loop():
-            while True:
-                await service.health_monitor_once()
-                await asyncio.sleep(0.5)
-
-        poller = asyncio.create_task(poll_loop())
-        health = asyncio.create_task(health_loop())
-        yield c
-        poller.cancel()
-        health.cancel()
-    await service.node_client.close()
+from app import service  # noqa: E402
 
 
 async def wait_for(client, dep_id, statuses, timeout=12.0):

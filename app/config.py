@@ -39,6 +39,8 @@ LOAD_TIMEOUT = float(os.environ.get("LOAD_TIMEOUT", "30"))
 POLL_INTERVAL = float(os.environ.get("POLL_INTERVAL", "1.0"))
 # 节点健康探测间隔
 HEALTH_INTERVAL = float(os.environ.get("HEALTH_INTERVAL", "10.0"))
+# 一致性核查等待两份结果的上限，超时转无法判定
+VERIFY_TIMEOUT = float(os.environ.get("VERIFY_TIMEOUT", "30"))
 
 NODES: list[NodeConfig] = _nodes_from_env()
 NODE_MAP: dict[str, NodeConfig] = {n.node_id: n for n in NODES}

@@ -57,6 +57,31 @@ CREATE TABLE IF NOT EXISTS events (
     detail         TEXT,
     created_at     TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS verification_checks (
+    id              TEXT PRIMARY KEY,
+    deployment_id   TEXT NOT NULL REFERENCES deployments(id),
+    model_name      TEXT NOT NULL,
+    input_text      TEXT NOT NULL,
+    epoch           INTEGER NOT NULL,
+    status          TEXT NOT NULL,
+    reason          TEXT,
+    created_at      TEXT NOT NULL,
+    finalized_at    TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_checks_dep ON verification_checks(deployment_id);
+CREATE TABLE IF NOT EXISTS verification_results (
+    check_id        TEXT NOT NULL REFERENCES verification_checks(id),
+    replica_id      TEXT NOT NULL,
+    node_id         TEXT NOT NULL,
+    seq             INTEGER NOT NULL,
+    epoch           INTEGER NOT NULL,
+    status          TEXT NOT NULL,
+    output          TEXT,
+    node_label      TEXT,
+    error           TEXT,
+    received_at     TEXT,
+    PRIMARY KEY (check_id, replica_id)
+);
 """
 
 

@@ -51,3 +51,40 @@ DEP_BADGE = {
     DEP_FAILED: "danger",
     DEP_UNVERIFIED: "warning",
 }
+
+# 一致性核查状态
+CHECK_RUNNING = "RUNNING"            # 核查进行中，等待两份结果
+CHECK_CONSISTENT = "CONSISTENT"      # 两份结果都到达且一致
+CHECK_DIFFERENT = "DIFFERENT"        # 两份结果都到达但存在差异
+CHECK_UNDECIDABLE = "UNDECIDABLE"    # 失联/撤副本/轮次变化，无法判定
+
+CHECK_STATUS_CN = {
+    CHECK_RUNNING: "核查中",
+    CHECK_CONSISTENT: "结果一致",
+    CHECK_DIFFERENT: "结果差异",
+    CHECK_UNDECIDABLE: "无法判定",
+}
+
+CHECK_BADGE = {
+    CHECK_RUNNING: "info",
+    CHECK_CONSISTENT: "success",
+    CHECK_DIFFERENT: "danger",
+    CHECK_UNDECIDABLE: "warning",
+}
+
+# 核查中单节点结果状态
+CHK_PENDING = "PENDING"              # 已发起，等待响应
+CHK_RECEIVED = "RECEIVED"            # 已收到推理结果
+CHK_NODE_LOST = "NODE_LOST"          # 传输层失联（节点真实状态不可知）
+CHK_NODE_ERROR = "NODE_ERROR"        # 显式 HTTP 失败（含副本已撤销/旧轮次 409）
+CHK_SUPERSEDED = "SUPERSEDED"        # 被更新的核查取代
+CHK_TIMED_OUT = "TIMED_OUT"          # 等待超过核查超时
+
+CHK_RESULT_CN = {
+    CHK_PENDING: "等待中",
+    CHK_RECEIVED: "已收到",
+    CHK_NODE_LOST: "节点失联",
+    CHK_NODE_ERROR: "节点错误",
+    CHK_SUPERSEDED: "已被取代",
+    CHK_TIMED_OUT: "超时未达",
+}

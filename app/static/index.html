@@ -92,6 +92,20 @@
       <tbody id="deployments"></tbody>
     </table>
   </div>
+  <div class="card">
+    <h2>双副本一致性核查（接入流量前核对）</h2>
+    <form id="verify-form">
+      <label>选择已可用的双副本部署</label>
+      <select name="deployment_id" id="verify-dep"></select>
+      <label>测试文本（两台节点分别推理，结果带节点标识）</label>
+      <input name="input_text" id="verify-text" placeholder="例如：今天北京天气如何？" required maxlength="4000">
+      <div style="margin-top:12px">
+        <button type="submit">发起核查</button>
+        <span class="muted">核查开始即固定部署轮次与副本；期间失联/撤副本/轮次变化将判“无法判定”，迟到响应不覆盖新核查</span>
+      </div>
+    </form>
+    <div id="checks" style="margin-top:14px"></div>
+  </div>
 </main>
 <div id="toast"></div>
 
@@ -115,10 +129,12 @@ function badge(cn, kind){ return `<span class="badge ${BADGE[kind]||'badge-secon
 
 async function refresh(){
   try{
-    const [nodes, deps, events] = await Promise.all([
-      api('/api/nodes'), api('/api/deployments'), api('/api/events?limit=20')
+    const [nodes, deps, events, checks] = await Promise.all([
+      api('/api/nodes'), api('/api/deployments'), api('/api/events?limit=20'),
+      api('/api/verifications?limit=10')
     ]);
     renderNodes(nodes); renderFaults(nodes); renderDeps(deps); renderEvents(events);
+    renderVerifyDeps(deps); renderChecks(checks);
     document.getElementById('clock').textContent = '更新于 ' + new Date().toLocaleTimeString();
   }catch(e){ toast('刷新失败: '+e.message, true); }
 }
@@ -148,6 +164,8 @@ function renderFaults(nodes){
       <button class="danger" onclick="setControl('${n.node_id}',{mode:'unreachable'})">模拟失联</button>
       <button class="ghost" onclick="setControl('${n.node_id}',{load_fail:true})">下次加载失败</button>
       <button class="ghost" onclick="setControl('${n.node_id}',{load_fail:false,ack_delay:4})">迟到回执4s</button>
+      <button class="warn" onclick="setControl('${n.node_id}',{diverge:true})">核查结果分歧</button>
+      <button class="ghost" onclick="setControl('${n.node_id}',{diverge:false})">取消分歧</button>
       <button class="ghost" onclick="resetNode('${n.node_id}')">重置节点</button>
     </div>`).join('');
 }
@@ -205,6 +223,61 @@ document.getElementById('deploy-form').addEventListener('submit', async (ev)=>{
     replica_count: Number(fd.get('replica_count')) };
   try{ const d = await api('/api/deployments',{method:'POST',body:JSON.stringify(body)});
     toast('部署已受理: '+d.id); ev.target.reset(); refresh();
+  }catch(e){ toast(e.message, true); }
+});
+
+const CHECK_BADGE={RUNNING:'info',CONSISTENT:'success',DIFFERENT:'danger',UNDECIDABLE:'warning'};
+const CHK_RESULT_BADGE={PENDING:'secondary',RECEIVED:'success',NODE_LOST:'danger',
+  NODE_ERROR:'danger',SUPERSEDED:'warning',TIMED_OUT:'warning'};
+
+function renderVerifyDeps(deps){
+  const sel = document.getElementById('verify-dep');
+  const prev = sel.value;
+  const eligible = deps.filter(d=>d.status==='AVAILABLE' && d.replica_count===2
+    && d.replicas.filter(r=>r.epoch===d.epoch && r.status==='LOADED').length===2);
+  sel.innerHTML = (eligible.length
+    ? eligible.map(d=>`<option value="${esc(d.id)}">${esc(d.model_name)}（${esc(d.id)}，epoch ${d.epoch}）</option>`).join('')
+    : '<option value="">（暂无可用的双副本部署，请先提交并等待部署可用）</option>');
+  if(prev && eligible.some(d=>d.id===prev)) sel.value = prev;
+}
+
+function renderChecks(checks){
+  document.getElementById('checks').innerHTML = checks.map(c=>{
+    const results = c.results.map(r=>`
+      <div class="rep">
+        ${badge(r.status_cn, CHK_RESULT_BADGE[r.status]||'secondary')}
+        <b>${esc(r.node_label)}</b> <span class="muted">(${esc(r.node_id)})</span>
+        · 副本 ${esc(r.replica_id)} · epoch ${r.epoch}
+        ${r.output?`<div style="margin-top:4px">输出：${esc(r.output)}</div>`:''}
+        ${r.error?`<div class="reason">${esc(r.error)}</div>`:''}
+        ${r.received_at?`<div class="muted">收到于 ${esc(r.received_at)}</div>`:''}
+      </div>`).join('');
+    return `<div class="node" style="margin-bottom:10px">
+      <div class="title">
+        <span>${badge(c.status_cn, CHECK_BADGE[c.status]||'secondary')}
+          <span class="muted">${esc(c.id)} · 部署 ${esc(c.deployment_id)} · 固定 epoch ${c.epoch} · 已收 ${c.received_count}/2</span>
+        </span>
+        <span class="muted">${esc(c.created_at)}</span>
+      </div>
+      <div class="muted" style="margin:4px 0">测试文本：${esc(c.input_text)}</div>
+      <div class="reason" style="color:#334155">${esc(c.reason||'')}</div>
+      ${results}
+    </div>`;
+  }).join('') || '<div class="muted">暂无核查记录</div>';
+}
+
+document.getElementById('verify-form').addEventListener('submit', async (ev)=>{
+  ev.preventDefault();
+  const depId = document.getElementById('verify-dep').value;
+  const text = document.getElementById('verify-text').value.trim();
+  if(!depId){ toast('请先选择可用的双副本部署', true); return; }
+  if(!text){ toast('请输入测试文本', true); return; }
+  try{
+    const c = await api(`/api/deployments/${depId}/verify`,
+      {method:'POST', body:JSON.stringify({input_text:text})});
+    toast('核查已发起: '+c.id);
+    document.getElementById('verify-text').value='';
+    refresh();
   }catch(e){ toast(e.message, true); }
 });
 refresh();
